@@ -93,7 +93,6 @@ const MOVIES = [
 
 const HERO_FEATURED = [MOVIES[0], MOVIES[1], MOVIES[4], MOVIES[2]];
 
-// CINEMAS with weekly operational schedule (1=Mon, 2=Tue, 3=Wed, 4=Thu, 5=Fri, 6=Sat, 0=Sun)
 const CINEMAS = [
   {
     id: 1,
@@ -110,7 +109,7 @@ const CINEMAS = [
     location: "Rockwell Center, Makati",
     screens: 8,
     features: ["4K Sound", "Laser Projection"],
-    availableDays: [1, 3, 4, 5, 6, 0], // Closed Tuesdays
+    availableDays: [1, 3, 4, 5, 6, 0],
     statusText: "Closed Tuesdays"
   },
   {
@@ -119,7 +118,7 @@ const CINEMAS = [
     location: "Greenhills, San Juan",
     screens: 6,
     features: ["Laser Projection", "Dolby Atmos"],
-    availableDays: [1, 2, 4, 5, 6, 0], // Closed Wednesdays
+    availableDays: [1, 2, 4, 5, 6, 0],
     statusText: "Closed Wednesdays"
   },
   {
@@ -128,7 +127,7 @@ const CINEMAS = [
     location: "Mall of Asia, Pasay",
     screens: 10,
     features: ["Giant IMAX", "Barco 4K", "Dolby Atmos"],
-    availableDays: [4, 5, 6, 0], // Thursday through Sunday
+    availableDays: [4, 5, 6, 0],
     statusText: "Thu–Sun Only"
   }
 ];
@@ -149,6 +148,12 @@ const SHOWTIMES = [
 ];
 
 const SERVICE_FEE = 45;
+const ADMIN_PAGE_SIZE = 6;
+
+const storedTickets = JSON.parse(localStorage.getItem("moviebooking_tickets") || "[]").map(t => ({
+  status: "Confirmed",
+  ...t
+}));
 
 const state = {
   currentFilter: "all",
@@ -174,13 +179,18 @@ const state = {
     holdTimerInterval: null,
     secondsLeft: 600
   },
-  tickets: JSON.parse(localStorage.getItem("moviebooking_tickets") || "[]")
+  tickets: storedTickets,
+  adminNotifications: JSON.parse(localStorage.getItem("moviebooking_admin_notifications") || "[]"),
+  adminSort: { field: "bookedAt", dir: "desc" },
+  adminPage: 1,
+  highlightedPassRef: null
 };
 
 const $ = sel => document.querySelector(sel);
 const $$ = sel => document.querySelectorAll(sel);
 const formatPeso = n => '₱' + Math.max(0, n).toLocaleString('en-PH');
 const genRef = () => 'MB-' + new Date().getFullYear() + '-' + Math.floor(100000 + Math.random() * 900000);
+const formatClockTime = (d = new Date()) => d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 
 function haptic(ms = 12) {
   if (navigator.vibrate) navigator.vibrate(ms);
@@ -231,21 +241,109 @@ function playUiSound(type = 'click') {
   } catch (e) {}
 }
 
-function toast(msg, type = 'info') {
+// Enhanced Toast Notifications (supports optional title & meta for admin/pass alerts)
+function toast(msg, type = 'info', opts = {}) {
   const t = document.createElement('div');
   t.className = 'toast ' + type;
   const icon = type === 'success'
-    ? '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M20 6 9 17l-5-5"/></svg>'
+    ? '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M20 6 9 17l-5-5"/></svg>'
     : type === 'error'
-    ? '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M18 6 6 18M6 6l12 12"/></svg>'
-    : '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>';
+    ? '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M18 6 6 18M6 6l12 12"/></svg>'
+    : type === 'warning'
+    ? '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 15 14"/></svg>'
+    : '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>';
 
-  t.innerHTML = `<div class="toast-icon">${icon}</div><div class="toast-msg">${msg}</div>`;
+  const titleHtml = opts.title ? `<div class="toast-title">${opts.title}</div>` : '';
+  const metaHtml = opts.meta ? `<div class="toast-meta">${opts.meta}</div>` : '';
+
+  t.innerHTML = `
+    <div class="toast-icon">${icon}</div>
+    <div class="toast-body">
+      ${titleHtml}
+      <div class="toast-msg">${msg}</div>
+      ${metaHtml}
+    </div>
+  `;
   $('#toastContainer').appendChild(t);
   setTimeout(() => {
     t.classList.add('out');
     setTimeout(() => t.remove(), 300);
-  }, 3200);
+  }, 3400);
+}
+
+// Admin Activity Notification Store
+function addAdminNotification({ title, message, type = 'info', ref = null }) {
+  const entry = {
+    id: 'notif-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+    title,
+    message,
+    type,
+    ref,
+    time: formatClockTime(new Date()),
+    unread: true
+  };
+  state.adminNotifications.unshift(entry);
+  state.adminNotifications = state.adminNotifications.slice(0, 25);
+  localStorage.setItem('moviebooking_admin_notifications', JSON.stringify(state.adminNotifications));
+  renderAdminNotifications();
+}
+
+function renderAdminNotifications() {
+  const badge = $('#adminNotifBadge');
+  const unreadText = $('#adminNotifUnreadText');
+  const list = $('#adminNotifList');
+  if (!badge || !list) return;
+
+  const unreadCount = state.adminNotifications.filter(n => n.unread).length;
+  if (unreadCount > 0) {
+    badge.textContent = unreadCount > 9 ? '9+' : unreadCount;
+    badge.classList.remove('hidden');
+  } else {
+    badge.classList.add('hidden');
+  }
+
+  if (unreadText) {
+    unreadText.textContent = `${unreadCount} unread alert${unreadCount === 1 ? '' : 's'}`;
+  }
+
+  if (state.adminNotifications.length === 0) {
+    list.innerHTML = `<div class="admin-notif-empty">No box-office alerts yet. Bookings and pass updates will appear here.</div>`;
+    return;
+  }
+
+  list.innerHTML = state.adminNotifications.map(n => `
+    <div class="admin-notif-item ${n.unread ? 'unread' : ''} type-${n.type}" data-nid="${n.id}" data-ref="${n.ref || ''}">
+      <span class="admin-notif-dot"></span>
+      <div class="admin-notif-content">
+        <div class="admin-notif-title">${n.title}</div>
+        <div class="admin-notif-msg">${n.message}</div>
+        <div class="admin-notif-time">
+          <span>${n.ref ? n.ref : 'System Event'}</span>
+          <span>${n.time}</span>
+        </div>
+      </div>
+    </div>
+  `).join('');
+
+  list.querySelectorAll('.admin-notif-item').forEach(item => {
+    item.addEventListener('click', () => {
+      const nid = item.dataset.nid;
+      const ref = item.dataset.ref;
+      const target = state.adminNotifications.find(x => x.id === nid);
+      if (target) target.unread = false;
+      localStorage.setItem('moviebooking_admin_notifications', JSON.stringify(state.adminNotifications));
+      renderAdminNotifications();
+
+      if (ref) {
+        $('#adminBookingSearch').value = ref;
+        state.highlightedPassRef = ref;
+        state.adminPage = 1;
+        filterAdminTable();
+        $('#adminNotifDropdown').classList.add('hidden');
+        $('#adminNotifBtn').classList.remove('active');
+      }
+    });
+  });
 }
 
 // Full Monday to Sunday Calendar Helper
@@ -257,7 +355,7 @@ function getMondayToSundayWeek() {
 
   const now = new Date();
   const currentDayOfWeek = now.getDay();
-  const distanceToMonday = (currentDayOfWeek + 6) % 7; 
+  const distanceToMonday = (currentDayOfWeek + 6) % 7;
   const mondayDate = new Date(now);
   mondayDate.setDate(now.getDate() - distanceToMonday);
 
@@ -423,7 +521,7 @@ function renderMovies() {
 
           <button class="movie-book" data-book="${m.id}">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M4 4h16v16H4z"/><path d="M4 10h16"/></svg>
-            Select & Book
+            Select &amp; Book
           </button>
         </div>
       </article>
@@ -459,7 +557,7 @@ $$('.filter').forEach(f => f.addEventListener('click', () => {
   renderMovies();
 }));
 
-// Robust Modal Management (Fixed "X" Button Handling)
+// Modal Management
 function openModal(id) {
   const m = document.getElementById(id);
   if (!m) return;
@@ -478,7 +576,6 @@ function closeModal(id) {
   }
 }
 
-// Document-wide delegated listener using .closest() so clicks on SVG/paths ALWAYS close the modal
 document.addEventListener('click', e => {
   const closeBtn = e.target.closest('[data-close]');
   const isBackdrop = e.target.classList.contains('modal-backdrop');
@@ -489,11 +586,21 @@ document.addEventListener('click', e => {
     const openModals = document.querySelectorAll('.modal.open');
     openModals.forEach(m => closeModal(m.id));
   }
+
+  // Close admin notification dropdown when clicking outside
+  const dropdown = $('#adminNotifDropdown');
+  const notifWrap = e.target.closest('.admin-notif-wrapper');
+  if (dropdown && !dropdown.classList.contains('hidden') && !notifWrap) {
+    dropdown.classList.add('hidden');
+    $('#adminNotifBtn')?.classList.remove('active');
+  }
 });
 
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
     document.querySelectorAll('.modal.open').forEach(m => closeModal(m.id));
+    $('#adminNotifDropdown')?.classList.add('hidden');
+    $('#adminNotifBtn')?.classList.remove('active');
   }
 });
 
@@ -576,7 +683,6 @@ function startSeatHoldTimer() {
   }, 1000);
 }
 
-// Booking Initiation (Streamlined 5 Steps)
 function openBooking(movie) {
   const week = getMondayToSundayWeek();
   const defaultCinema = CINEMAS[0];
@@ -622,7 +728,6 @@ function renderBookingStep() {
   else if (b.step === 5) renderStep5(body);
 }
 
-// Step 1: Movie Details
 function renderStep1(body) {
   const m = state.booking.movie;
   body.innerHTML = `
@@ -655,7 +760,6 @@ function renderStep1(body) {
   });
 }
 
-// Step 2: Branch Selection with Date Availability Preview
 function renderStep2(body) {
   const weekDaysShort = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -726,7 +830,6 @@ function renderStep2(body) {
   $('#nextBtn').addEventListener('click', () => { state.booking.step = 3; renderBookingStep(); });
 }
 
-// Step 3: Monday to Sunday Full Week Selector
 function renderStep3(body) {
   const cinema = state.booking.cinema || CINEMAS[0];
   const week = getMondayToSundayWeek();
@@ -738,7 +841,7 @@ function renderStep3(body) {
 
   body.innerHTML = `
     <div class="booking-step">
-      <h3>Select Date & Showtime</h3>
+      <h3>Select Date &amp; Showtime</h3>
       <p class="sub">Showing full Monday to Sunday calendar for <strong>${cinema.name}</strong>.</p>
 
       <div class="schedule-preview-box">
@@ -814,7 +917,6 @@ function renderStep3(body) {
   $('#nextBtn').addEventListener('click', () => { state.booking.step = 4; renderBookingStep(); });
 }
 
-// Step 4: Seat Map (Standard Uniform Seats Only)
 function renderStep4(body) {
   const b = state.booking;
   const m = b.movie;
@@ -949,7 +1051,6 @@ function renderSummaryHtml() {
   `;
 }
 
-// Step 5: Checkout
 function renderStep5(body) {
   const b = state.booking;
   const { total } = calculateTotal();
@@ -1089,7 +1190,6 @@ function processPayment() {
   }, 950);
 }
 
-// User-Only Confirmation (Admin is completely isolated)
 function confirmBooking() {
   const b = state.booking;
   const { total } = calculateTotal();
@@ -1108,30 +1208,48 @@ function confirmBooking() {
     qty: b.seats.length,
     paymentMethod: b.paymentMethod.toUpperCase(),
     total,
+    status: "Confirmed",
     bookedAt: Date.now()
   };
 
   state.tickets.unshift(ticket);
   localStorage.setItem('moviebooking_tickets', JSON.stringify(state.tickets));
 
+  // Log live alert for the Admin Operations Console
+  addAdminNotification({
+    title: "New Customer Reservation",
+    message: `${ticket.movie} (${ticket.qty}x ${ticket.seats}) at ${ticket.cinema} • ${formatPeso(ticket.total)}`,
+    type: "success",
+    ref: ticket.ref
+  });
+
   closeModal('bookingModal');
   playUiSound('success');
 
-  // Customer confirmation only
   setTimeout(() => {
     showConfirmationModal(ticket);
     renderTickets();
-    toast('Reservation confirmed! Pass added to wallet.', 'success');
+    toast('Pass added to wallet.', 'success', {
+      title: 'Reservation Confirmed',
+      meta: `${ticket.ref} • ${formatPeso(ticket.total)}`
+    });
   }, 150);
 }
 
 function showConfirmationModal(t) {
+  const status = t.status || 'Confirmed';
+  const statusLabel = status === 'Confirmed'
+    ? 'Your digital ticket pass is active in your pass wallet.'
+    : status === 'Pending'
+    ? 'This reservation is currently pending box-office verification.'
+    : 'This reservation has been cancelled and refunded.';
+
   $('#confirmInner').innerHTML = `
     <div class="confirm-check">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6 9 17l-5-5"/></svg>
     </div>
-    <h2 class="confirm-title">Reservation Confirmed!</h2>
-    <p class="confirm-sub">Your digital ticket pass is active in your pass wallet.</p>
+    <h2 class="confirm-title">Reservation ${status}!</h2>
+    <p class="confirm-sub">${statusLabel}</p>
 
     <div class="confirm-ticket">
       <div class="confirm-ticket-row"><span>Movie</span><span>${t.movie}</span></div>
@@ -1172,7 +1290,9 @@ function renderTickets() {
   const countBadgeNav = $('#ticketCountBadgeNav');
   const countBadgeMob = $('#ticketCountBadgeMob');
 
-  const count = state.tickets.length;
+  const activeTickets = state.tickets.filter(t => t.status !== 'Cancelled');
+  const count = activeTickets.length;
+
   if (count > 0) {
     if (countBadgeNav) { countBadgeNav.textContent = count; countBadgeNav.classList.remove('hidden'); }
     if (countBadgeMob) { countBadgeMob.textContent = count; countBadgeMob.classList.remove('hidden'); }
@@ -1188,7 +1308,7 @@ function renderTickets() {
   }
   $('#ticketsEmpty').classList.add('hidden');
 
-  grid.innerHTML = state.tickets.map(t => `
+  grid.innerHTML = activeTickets.map(t => `
     <div class="ticket-card" data-ref="${t.ref}">
       <div class="ticket-head">
         <div class="ticket-poster"><img src="${t.poster}" alt="${t.movie}" /></div>
@@ -1196,7 +1316,7 @@ function renderTickets() {
           <div class="ticket-movie">${t.movie}</div>
           <div class="ticket-detail"><strong>${t.cinema}</strong></div>
           <div class="ticket-detail">📅 <strong>${t.date}</strong> • ⏰ <strong>${t.time}</strong></div>
-          <div class="ticket-detail">Seats: <strong>${t.seats}</strong></div>
+          <div class="ticket-detail">Seats: <strong>${t.seats}</strong> • <span style="color:${t.status === 'Pending' ? 'var(--accent)' : 'var(--success)'};font-weight:700">${t.status || 'Confirmed'}</span></div>
         </div>
       </div>
       <div class="ticket-body">
@@ -1227,6 +1347,7 @@ function renderTickets() {
         const ref = card.dataset.ref;
         const act = btn.dataset.act;
         const t = state.tickets.find(x => x.ref === ref);
+        if (!t) return;
 
         if (act === 'view') {
           showConfirmationModal(t);
@@ -1236,10 +1357,21 @@ function renderTickets() {
         } else if (act === 'cancel') {
           if (confirm(`Cancel reservation for ${t.movie}? Full refund will be automatically processed.`)) {
             haptic(20);
-            state.tickets = state.tickets.filter(x => x.ref !== ref);
+            t.status = 'Cancelled';
             localStorage.setItem('moviebooking_tickets', JSON.stringify(state.tickets));
+
+            addAdminNotification({
+              title: "Customer Cancelled Pass",
+              message: `${t.movie} (${t.seats}) cancelled by customer • Refund ${formatPeso(t.total)}`,
+              type: "error",
+              ref: t.ref
+            });
+
             renderTickets();
-            toast('Pass cancelled and refund issued.', 'error');
+            toast('Pass cancelled and refund issued.', 'error', {
+              title: 'Cancellation Processed',
+              meta: t.ref
+            });
           }
         }
       });
@@ -1365,88 +1497,341 @@ function toggleSoundscape() {
 
 // ================= DEDICATED ADMIN PORTAL LOGIC =================
 
+function getStatusBadgeHtml(status = 'Confirmed') {
+  if (status === 'Pending') {
+    return `<span class="status-pill pending"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 15 14"/></svg>Pending</span>`;
+  }
+  if (status === 'Cancelled') {
+    return `<span class="status-pill cancelled"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6M9 9l6 6"/></svg>Cancelled</span>`;
+  }
+  return `<span class="status-pill confirmed"><svg width="9" height="9" viewBox="0 0 10 10" fill="currentColor"><circle cx="5" cy="5" r="5"/></svg>Confirmed</span>`;
+}
+
 function openAdminPortal() {
   state.isAdminLoggedIn = true;
   $('#publicSite').classList.add('hidden');
   $('#adminPortalView').classList.remove('hidden');
   window.scrollTo({ top: 0, behavior: 'instant' });
   renderAdminDashboard();
+
+  const unread = state.adminNotifications.filter(n => n.unread).length;
+  if (unread > 0) {
+    toast(`You have ${unread} unread box-office alert${unread > 1 ? 's' : ''}.`, 'warning', {
+      title: 'Admin Notifications'
+    });
+  }
 }
 
 function exitAdminPortal() {
   state.isAdminLoggedIn = false;
   $('#adminPortalView').classList.add('hidden');
   $('#publicSite').classList.remove('hidden');
+  $('#adminNotifDropdown')?.classList.add('hidden');
   window.scrollTo({ top: 0, behavior: 'instant' });
 }
 
 function renderAdminDashboard() {
   const tickets = state.tickets;
-  const totalRev = tickets.reduce((sum, t) => sum + (t.total || 0), 0);
-  const totalSeats = tickets.reduce((sum, t) => sum + (t.qty || 1), 0);
+  const totalRev = tickets.reduce((sum, t) => sum + (Number(t.total) || 0), 0);
+  const totalSeats = tickets.reduce((sum, t) => sum + (Number(t.qty) || 1), 0);
 
   $('#kpiGrossRevenue').textContent = formatPeso(totalRev);
   $('#kpiTotalBookings').textContent = tickets.length;
   $('#kpiTotalSeats').textContent = totalSeats;
   $('#kpiActiveBranches').textContent = CINEMAS.length;
+  $('#adminLastUpdatedTime').textContent = formatClockTime(new Date());
 
+  renderAdminNotifications();
   filterAdminTable();
+}
+
+function updateSortHeaderStates() {
+  $$('.admin-table th.sortable').forEach(th => {
+    const field = th.dataset.sort;
+    const isActive = state.adminSort.field === field;
+    th.classList.toggle('sort-active', isActive);
+    const icon = th.querySelector('.sort-icon');
+    if (icon) {
+      icon.textContent = isActive ? (state.adminSort.dir === 'asc' ? '↑' : '↓') : '↑↓';
+    }
+  });
 }
 
 function filterAdminTable() {
   const query = ($('#adminBookingSearch')?.value || '').toLowerCase().trim();
   const branchFilter = $('#adminBranchFilter')?.value || 'all';
 
-  const filtered = state.tickets.filter(t => {
-    const matchQuery = !query || 
-      t.ref.toLowerCase().includes(query) || 
-      t.movie.toLowerCase().includes(query) || 
-      t.cinema.toLowerCase().includes(query) || 
-      t.seats.toLowerCase().includes(query);
+  let filtered = state.tickets.filter(t => {
+    const matchQuery = !query ||
+      t.ref.toLowerCase().includes(query) ||
+      t.movie.toLowerCase().includes(query) ||
+      t.cinema.toLowerCase().includes(query) ||
+      t.seats.toLowerCase().includes(query) ||
+      (t.status || 'Confirmed').toLowerCase().includes(query);
 
     const matchBranch = branchFilter === 'all' || t.cinema.includes(branchFilter);
     return matchQuery && matchBranch;
   });
 
+  // Sort
+  const { field, dir } = state.adminSort;
+  filtered.sort((a, b) => {
+    let va = a[field] ?? '';
+    let vb = b[field] ?? '';
+    if (typeof va === 'number' && typeof vb === 'number') {
+      return dir === 'asc' ? va - vb : vb - va;
+    }
+    return dir === 'asc'
+      ? String(va).localeCompare(String(vb))
+      : String(vb).localeCompare(String(va));
+  });
+  updateSortHeaderStates();
+
+  const totalCount = filtered.length;
+  const totalPages = Math.max(1, Math.ceil(totalCount / ADMIN_PAGE_SIZE));
+  if (state.adminPage > totalPages) state.adminPage = totalPages;
+
+  const startIdx = (state.adminPage - 1) * ADMIN_PAGE_SIZE;
+  const pageItems = filtered.slice(startIdx, startIdx + ADMIN_PAGE_SIZE);
+
   const tbody = $('#adminBookingsTableBody');
   const empty = $('#adminEmptyTable');
 
-  if (filtered.length === 0) {
+  if (totalCount === 0) {
     tbody.innerHTML = '';
     empty.classList.remove('hidden');
-    return;
+  } else {
+    empty.classList.add('hidden');
+    tbody.innerHTML = pageItems.map(t => {
+      const status = t.status || 'Confirmed';
+      const isHighlighted = state.highlightedPassRef === t.ref;
+      return `
+        <tr class="${isHighlighted ? 'row-highlight' : ''}">
+          <td><span class="pass-id-chip">${t.ref}</span></td>
+          <td><strong>${t.movie}</strong></td>
+          <td>${t.cinema}</td>
+          <td>${t.date} • ${t.time}</td>
+          <td><span class="seat-chip">${t.seats}</span> (${t.qty}x)</td>
+          <td><span class="payment-pill">${t.paymentMethod}</span></td>
+          <td><strong style="color:var(--accent)">${formatPeso(t.total)}</strong></td>
+          <td>${getStatusBadgeHtml(status)}</td>
+          <td style="text-align:right">
+            <div class="admin-row-actions">
+              <button class="btn-table-edit" data-edit-ref="${t.ref}">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+                Edit
+              </button>
+              <button class="btn-table-action" data-void-ref="${t.ref}">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+                Void / Refund
+              </button>
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join('');
   }
-  empty.classList.add('hidden');
 
-  tbody.innerHTML = filtered.map(t => `
-    <tr>
-      <td><span class="pass-id-chip">${t.ref}</span></td>
-      <td><strong>${t.movie}</strong></td>
-      <td>${t.cinema}</td>
-      <td>${t.date} • ${t.time}</td>
-      <td><span class="seat-chip">${t.seats}</span> (${t.qty}x)</td>
-      <td><span class="badge" style="color:#60a5fa;border-color:rgba(96,165,250,0.3)">${t.paymentMethod}</span></td>
-      <td><strong style="color:var(--accent)">${formatPeso(t.total)}</strong></td>
-      <td style="text-align:right">
-        <button class="btn-table-action" data-void-ref="${t.ref}">Void / Refund</button>
-      </td>
-    </tr>
-  `).join('');
+  // Pagination Info & Controls
+  const showingFrom = totalCount === 0 ? 0 : startIdx + 1;
+  const showingTo = Math.min(startIdx + ADMIN_PAGE_SIZE, totalCount);
+  $('#adminPaginationInfo').textContent = `Showing ${showingFrom}–${showingTo} of ${totalCount} reservation${totalCount === 1 ? '' : 's'}`;
+
+  const pagEl = $('#adminPaginationControls');
+  let pagHtml = `<button class="page-btn" data-page="${state.adminPage - 1}" ${state.adminPage <= 1 ? 'disabled' : ''}>&lsaquo;</button>`;
+  for (let p = 1; p <= totalPages; p++) {
+    pagHtml += `<button class="page-btn ${p === state.adminPage ? 'active' : ''}" data-page="${p}">${p}</button>`;
+  }
+  pagHtml += `<button class="page-btn" data-page="${state.adminPage + 1}" ${state.adminPage >= totalPages ? 'disabled' : ''}>&rsaquo;</button>`;
+  pagEl.innerHTML = pagHtml;
+
+  pagEl.querySelectorAll('.page-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (btn.disabled) return;
+      haptic(8);
+      state.adminPage = parseInt(btn.dataset.page);
+      filterAdminTable();
+    });
+  });
+
+  tbody.querySelectorAll('[data-edit-ref]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      haptic(10);
+      openAdminEditModal(btn.dataset.editRef);
+    });
+  });
 
   tbody.querySelectorAll('[data-void-ref]').forEach(btn => {
     btn.addEventListener('click', () => {
       const ref = btn.dataset.voidRef;
-      if (confirm(`Manager Action: Void pass ${ref} and issue customer refund?`)) {
+      const ticket = state.tickets.find(t => t.ref === ref);
+      if (!ticket) return;
+
+      if (ticket.status === 'Cancelled') {
+        if (confirm(`Pass ${ref} is already cancelled. Permanently remove this archived record?`)) {
+          haptic(15);
+          state.tickets = state.tickets.filter(t => t.ref !== ref);
+          localStorage.setItem('moviebooking_tickets', JSON.stringify(state.tickets));
+          addAdminNotification({
+            title: "Archived Pass Removed",
+            message: `Removed cancelled record for ${ticket.movie}`,
+            type: "info",
+            ref
+          });
+          renderAdminDashboard();
+          renderTickets();
+          toast(`Archived pass ${ref} removed.`, 'info', { title: 'Record Removed' });
+        }
+        return;
+      }
+
+      if (confirm(`Manager Action: Void pass ${ref} and issue customer refund (${formatPeso(ticket.total)})?`)) {
         haptic(15);
-        state.tickets = state.tickets.filter(t => t.ref !== ref);
+        ticket.status = 'Cancelled';
         localStorage.setItem('moviebooking_tickets', JSON.stringify(state.tickets));
+
+        addAdminNotification({
+          title: "Pass Voided & Refunded",
+          message: `${ticket.movie} (${ticket.seats}) marked as Cancelled • Refund ${formatPeso(ticket.total)}`,
+          type: "error",
+          ref
+        });
+
         renderAdminDashboard();
         renderTickets();
-        toast(`Pass ${ref} voided and refund processed.`, 'error');
+        toast(`Pass voided and refund processed.`, 'error', {
+          title: 'Admin Void Action',
+          meta: `${ref} • ${formatPeso(ticket.total)}`
+        });
       }
     });
   });
 }
+
+function openAdminEditModal(ref) {
+  const t = state.tickets.find(x => x.ref === ref);
+  if (!t) return;
+
+  $('#editRefInput').value = t.ref;
+  $('#editPassBadge').textContent = t.ref;
+  $('#editMovieSubtitle').textContent = `${t.movie} • Manage reservation status, branch, or seats.`;
+
+  const branchSelect = $('#editCinemaInput');
+  branchSelect.innerHTML = CINEMAS.map(c => `<option value="${c.name}">${c.name}</option>`).join('');
+  branchSelect.value = t.cinema;
+
+  $('#editStatusInput').value = t.status || 'Confirmed';
+  $('#editPaymentInput').value = t.paymentMethod || 'GCASH';
+  $('#editDateInput').value = t.date;
+  $('#editTimeInput').value = t.time;
+  $('#editSeatsInput').value = t.seats;
+  $('#editTotalInput').value = t.total;
+
+  openModal('adminEditModal');
+}
+
+function saveAdminEdit(forcedStatus = null) {
+  const ref = $('#editRefInput').value;
+  const t = state.tickets.find(x => x.ref === ref);
+  if (!t) return;
+
+  const prevStatus = t.status || 'Confirmed';
+  const nextStatus = forcedStatus || $('#editStatusInput').value;
+  const seatsStr = $('#editSeatsInput').value
+    .split(',')
+    .map(s => s.trim().toUpperCase())
+    .filter(Boolean)
+    .join(', ');
+  const seatCount = seatsStr ? seatsStr.split(',').length : t.qty;
+
+  t.status = nextStatus;
+  t.paymentMethod = $('#editPaymentInput').value;
+  t.cinema = $('#editCinemaInput').value;
+  t.date = $('#editDateInput').value.trim() || t.date;
+  t.time = $('#editTimeInput').value.trim() || t.time;
+  t.seats = seatsStr || t.seats;
+  t.qty = seatCount;
+  t.total = Math.max(0, Number($('#editTotalInput').value) || 0);
+
+  localStorage.setItem('moviebooking_tickets', JSON.stringify(state.tickets));
+
+  const notifType = nextStatus === 'Confirmed' ? 'success' : nextStatus === 'Pending' ? 'warning' : 'error';
+  addAdminNotification({
+    title: forcedStatus === 'Confirmed' ? 'Pass Admitted & Confirmed' : 'Reservation Updated',
+    message: `${t.movie} (${t.seats}) status: ${prevStatus} → ${nextStatus}`,
+    type: notifType,
+    ref: t.ref
+  });
+
+  closeModal('adminEditModal');
+  renderAdminDashboard();
+  renderTickets();
+
+  toast(
+    forcedStatus === 'Confirmed'
+      ? `${t.movie} (${t.seats}) admitted & confirmed.`
+      : `Reservation details updated (${nextStatus}).`,
+    notifType,
+    {
+      title: forcedStatus === 'Confirmed' ? 'Admit Notification' : 'Pass Updated',
+      meta: t.ref
+    }
+  );
+}
+
+// Edit Form & Quick Admit Handlers
+$('#adminEditForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  haptic(15);
+  playUiSound('success');
+  saveAdminEdit();
+});
+
+$('#quickAdmitPassBtn').addEventListener('click', () => {
+  haptic(20);
+  playUiSound('success');
+  saveAdminEdit('Confirmed');
+});
+
+// Sortable Headers
+$$('.admin-table th.sortable').forEach(th => {
+  th.addEventListener('click', () => {
+    const field = th.dataset.sort;
+    if (state.adminSort.field === field) {
+      state.adminSort.dir = state.adminSort.dir === 'asc' ? 'desc' : 'asc';
+    } else {
+      state.adminSort.field = field;
+      state.adminSort.dir = 'asc';
+    }
+    state.adminPage = 1;
+    filterAdminTable();
+  });
+});
+
+// Admin Notification Dropdown Controls
+$('#adminNotifBtn').addEventListener('click', (e) => {
+  e.stopPropagation();
+  haptic(8);
+  const dd = $('#adminNotifDropdown');
+  const isHidden = dd.classList.contains('hidden');
+  dd.classList.toggle('hidden', !isHidden);
+  $('#adminNotifBtn').classList.toggle('active', isHidden);
+  if (isHidden) renderAdminNotifications();
+});
+
+$('#adminMarkAllReadBtn').addEventListener('click', () => {
+  state.adminNotifications.forEach(n => { n.unread = false; });
+  localStorage.setItem('moviebooking_admin_notifications', JSON.stringify(state.adminNotifications));
+  renderAdminNotifications();
+  toast('All admin notifications marked as read.', 'info');
+});
+
+$('#adminClearNotifsBtn').addEventListener('click', () => {
+  state.adminNotifications = [];
+  localStorage.setItem('moviebooking_admin_notifications', JSON.stringify(state.adminNotifications));
+  renderAdminNotifications();
+  toast('Admin alert history cleared.', 'info');
+});
 
 // Staff Portal Login Form
 $('#adminLoginForm').addEventListener('submit', (e) => {
@@ -1460,7 +1845,7 @@ $('#adminLoginForm').addEventListener('submit', (e) => {
     closeModal('adminLoginModal');
     $('#adminUsernameInput').value = '';
     $('#adminPasswordInput').value = '';
-    toast('Admin authorized. Entering Operations Console...', 'success');
+    toast('Entering Operations & Revenue Console...', 'success', { title: 'Admin Authorized' });
     setTimeout(openAdminPortal, 250);
   } else {
     haptic(30);
@@ -1491,12 +1876,23 @@ $('#adminExitBtn').addEventListener('click', () => {
 
 $('#adminRefreshBtn').addEventListener('click', () => {
   haptic(10);
+  state.highlightedPassRef = null;
   renderAdminDashboard();
-  toast('Admin telemetry synchronized.', 'success');
+  toast('Live reservations and revenue synced.', 'success', {
+    title: 'Admin Telemetry Updated',
+    meta: `Last updated: ${formatClockTime(new Date())}`
+  });
 });
 
-$('#adminBookingSearch').addEventListener('input', filterAdminTable);
-$('#adminBranchFilter').addEventListener('change', filterAdminTable);
+$('#adminBookingSearch').addEventListener('input', () => {
+  state.highlightedPassRef = null;
+  state.adminPage = 1;
+  filterAdminTable();
+});
+$('#adminBranchFilter').addEventListener('change', () => {
+  state.adminPage = 1;
+  filterAdminTable();
+});
 
 // General Listeners
 window.addEventListener('load', () => {
@@ -1590,6 +1986,7 @@ function init() {
   renderCinemas();
   renderComingSoon();
   renderTickets();
+  renderAdminNotifications();
   updateActiveNav();
 }
 
